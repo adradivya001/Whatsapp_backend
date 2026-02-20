@@ -1,15 +1,6 @@
-# Environment variables
-.env
-.env.*
-!.env.example
-
-# Python cache
+venv/
 __pycache__/
 *.pyc
-*.pyo
-*.pyd
-
-test_lang_flow.py
-test_response_builder.py
-test_tokenization.py
-test_verify_lang.py
+.env
+.DS_Store
+.vscode/

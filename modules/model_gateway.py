@@ -273,9 +273,9 @@ class ModelGateway:
     
     # Similarity thresholds for routing decisions
     # Lowered thresholds for text-embedding-3-small which produces lower cosine scores
-    SMALL_TALK_THRESHOLD = 0.45  # Was 0.75, then 0.50
-    MEDICAL_SIMPLE_THRESHOLD = 0.45  # Was 0.60
-    FACILITY_INFO_THRESHOLD = 0.40  # Was 0.50
+    SMALL_TALK_THRESHOLD = 0.30  # Was 0.45 - Lowered for testing
+    MEDICAL_SIMPLE_THRESHOLD = 0.30  # Was 0.45 - Lowered for testing
+    FACILITY_INFO_THRESHOLD = 0.30  # Was 0.40 - Lowered for testing
     
     def __init__(self):
         """Initialize the gateway by computing anchor vectors."""

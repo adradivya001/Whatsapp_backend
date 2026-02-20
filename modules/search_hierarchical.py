@@ -19,47 +19,44 @@ async def hierarchical_rag_query(user_question: str, match_threshold: float = 0.
     # 1. Embed user query
     query_vector = await async_generate_embedding(user_question)
     
-    # 2. Call Supabase RPC functions
+    # 2. Parallel RAG Search
+    # We run Document Search and FAQ Search at the same time to save latency
     params = {
         "query_embedding": query_vector,
         "match_threshold": match_threshold,
         "match_count": match_count
     }
-    
     merged_results = []
-
-    # A. Search Hierarchical Docs (Primary Content)
-    try:
-        doc_results = await async_supabase_rpc("hierarchical_search", params)
-        if doc_results:
-            for item in doc_results:
-                item["source_type"] = "DOCUMENT"
-                merged_results.append(item)
-    except Exception as e:
-        print(f"Hierarchical search failed: {e}")
-
-    # B. Search FAQ (For YouTube Link)
-    # We only need the top match to find a relevant video
-    # match_faq likely only accepts query_embedding and match_count
+    
+    doc_task = async_supabase_rpc("hierarchical_search", params)
+    
     faq_params = {
         "query_embedding": query_vector,
         "match_count": 1
     }
+    faq_task = async_supabase_rpc("match_faq", faq_params)
     
+    # Wait for both in parallel
     try:
-        faq_results = await async_supabase_rpc("match_faq", faq_params)
-        if faq_results:
-            for item in faq_results:
-                # Only add if it has a YouTube link or if we have no other results
-                if item.get("youtube_link") or not merged_results:
-                    item["source_type"] = "FAQ"
-                    # Ensure infographic_url is preserved if present
-                    if "infographic_url" not in item:
-                        item["infographic_url"] = None 
-                    
-                    merged_results.append(item)
+        doc_results, faq_results = await asyncio.gather(doc_task, faq_task, return_exceptions=True)
     except Exception as e:
-        print(f"FAQ search failed: {e}")
+        print(f"RAG search error: {e}")
+        doc_results, faq_results = [], []
+
+    # Handle results
+    if isinstance(doc_results, list):
+        for item in doc_results:
+            item["source_type"] = "DOCUMENT"
+            merged_results.append(item)
+            
+    if isinstance(faq_results, list):
+        for item in faq_results:
+            # Only add if it has a YouTube link or if we have no other results
+            if item.get("youtube_link") or not merged_results:
+                item["source_type"] = "FAQ"
+                if "infographic_url" not in item:
+                    item["infographic_url"] = None 
+                merged_results.append(item)
     
     # Calculate best similarity score for reward system
     best_similarity = max((r.get("similarity", 0) for r in merged_results), default=0.0)

@@ -1,14 +1,14 @@
-# main.py
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 import asyncio
 
+from supabase_client import get_db_client, close_db_client
 from modules.user_profile import (
     create_user,
     update_preferred_language,
     update_relation,
-    get_user_profile,
     get_user_profile,
     resolve_user_id_by_phone,
     get_user_by_phone,
@@ -41,9 +41,15 @@ from modules.user_rewards import (
 )
 import asyncio
 
-app = FastAPI()
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # STARTUP: Initialize persistent DB pool
+    await get_db_client()
+    yield
+    # SHUTDOWN: Close the DB pool
+    await close_db_client()
 
-
+app = FastAPI(lifespan=lifespan)
 
 # CORS Configuration - Allow Replit frontend to call this backend
 app.add_middleware(
@@ -369,7 +375,7 @@ async def sakhi_chat(req: ChatRequest):
     history = get_last_messages(user_id, limit=5)
 
     # ===== ROUTE 1: SLM_DIRECT (Small talk, no RAG) =====
-    if route == Route.SLM_DIRECT:
+    if route == Route.SLM_DIRECT and not slm_client.is_mock():
         try:
             final_ans = await slm_client.generate_chat(
                 message=req.message,
@@ -415,13 +421,15 @@ async def sakhi_chat(req: ChatRequest):
         }
     
     # ===== ROUTE 2: SLM_RAG (Simple medical, RAG + SLM) =====
-    elif route == Route.SLM_RAG:
+    elif route == Route.SLM_RAG and not slm_client.is_mock():
+        print(f"DEBUG: Executing SLM_RAG route. Mock Status: {slm_client.is_mock()}")
         # Perform RAG search using TRANSLATED QUERY for better recall
         try:
             # We pass the translated english query to the search function
             # Use english_intent_query for RAG search as it yields better semantic matches
             search_query = english_intent_query if english_intent_query else req.message
-            kb_results, rag_best_similarity = await hierarchical_rag_query(search_query) 
+            kb_results, rag_best_similarity = await hierarchical_rag_query(search_query)
+            print(f"DEBUG: RAG Search Results: {len(kb_results)} items found.")
             context_text = format_hierarchical_context(kb_results)
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"Failed to perform RAG search: {e}")
@@ -512,6 +520,7 @@ async def sakhi_chat(req: ChatRequest):
 
     # ===== ROUTE 3: OPENAI_RAG (Complex medical or default, RAG + GPT-4) =====
     # Medical mode: RAG
+    print(f"DEBUG: Executing OPENAI_RAG route. Fallback triggered or Intent Decision.")
     try:
         final_ans, _kb = await generate_medical_response(
             prompt=req.message,
