@@ -352,8 +352,13 @@ class ModelGateway:
         Returns:
             Route enum indicating which model to use
         """
-        # Generate embedding for user input
-        user_vector = np.array(await async_generate_embedding(user_text))
+        # Generate embedding for user input with fail-safe
+        try:
+            user_vector = np.array(await async_generate_embedding(user_text))
+        except Exception as e:
+            logger.error(f"Embedding generation failed: {e}. Defaulting to safe route.")
+            return Route.OPENAI_RAG # Fallback to safe option if embedding fails
+        
         
         # Calculate similarities to each anchor
         small_talk_sim = self._cosine_similarity(user_vector, self.small_talk_anchor)

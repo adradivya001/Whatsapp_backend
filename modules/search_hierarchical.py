@@ -1,3 +1,4 @@
+import asyncio
 from typing import List, Dict, Any, Tuple
 
 from supabase_client import async_supabase_rpc
@@ -37,11 +38,15 @@ async def hierarchical_rag_query(user_question: str, match_threshold: float = 0.
     faq_task = async_supabase_rpc("match_faq", faq_params)
     
     # Wait for both in parallel
-    try:
-        doc_results, faq_results = await asyncio.gather(doc_task, faq_task, return_exceptions=True)
-    except Exception as e:
-        print(f"RAG search error: {e}")
-        doc_results, faq_results = [], []
+    results = await asyncio.gather(doc_task, faq_task, return_exceptions=True)
+    
+    doc_results = results[0] if not isinstance(results[0], Exception) else []
+    faq_results = results[1] if not isinstance(results[1], Exception) else []
+    
+    if isinstance(results[0], Exception):
+        print(f"RAG search error (doc): {results[0]}")
+    if isinstance(results[1], Exception):
+        print(f"RAG search error (faq): {results[1]}")
 
     # Handle results
     if isinstance(doc_results, list):

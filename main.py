@@ -185,10 +185,15 @@ def register_user(req: RegisterRequest):
 async def sakhi_chat(req: ChatRequest):
     # 1. Resolve or Create User
     user = None
-    if req.user_id:
-        user = get_user_profile(req.user_id)
-    elif req.phone_number:
-        user = get_user_by_phone(req.phone_number)
+    try:
+        if req.user_id:
+            user = get_user_profile(req.user_id)
+        elif req.phone_number:
+            user = get_user_by_phone(req.phone_number)
+    except Exception as e:
+        print(f"DATABASE OFFLINE/ERROR: {e}")
+        # Build synthetic user to let the chatbot continue testing AI features
+        user = {"user_id": "test_user_db_offline", "name": "Guest", "gender": "Unknown", "location": "Unknown"}
 
     # If new user (by phone), create them
     if not user:
@@ -202,9 +207,12 @@ async def sakhi_chat(req: ChatRequest):
                     "intent": "The intent is to onboarding the user"
                 }
             except Exception as e:
-                raise HTTPException(status_code=500, detail=f"Failed to register user: {e}")
+                print(f"FAILED TO CREATE USER (DB OFFLINE): {e}")
+                # Fallback to Guest treatment to keep the chat alive
+                user = {"user_id": "test_user_db_offline", "name": "Guest", "gender": "Unknown", "location": "Unknown"}
         else:
-             raise HTTPException(status_code=400, detail="user_id or phone_number is required")
+             # Default fallback if no phone provided
+             user = {"user_id": "test_user_db_offline", "name": "Guest", "gender": "Unknown", "location": "Unknown"}
 
     user_id = user.get("user_id")
 
@@ -219,8 +227,11 @@ async def sakhi_chat(req: ChatRequest):
     msg = req.message.strip()
 
     # STATE 1: WAITING FOR NAME (User sent Name)
-    if not current_name:
-        update_user_profile(user_id, {"name": msg})
+    if not current_name or current_name == "Guest":
+        try:
+            update_user_profile(user_id, {"name": msg})
+        except:
+            pass
         return {
             "reply": f"Nice to meet you, {msg}! Can you let me know your gender ? (Please reply with 'Male' or 'Female')",
             "mode": "onboarding",
@@ -228,8 +239,11 @@ async def sakhi_chat(req: ChatRequest):
         }
 
     # STATE 2: WAITING FOR GENDER (User sent Gender)
-    elif not current_gender:
-        update_user_profile(user_id, {"gender": msg})
+    elif not current_gender or current_gender == "Unknown":
+        try:
+            update_user_profile(user_id, {"gender": msg})
+        except:
+            pass
         return {
             "reply": "Got it. And finally, what's your location (City/Town)? (e.g., Vizag)",
             "mode": "onboarding",
@@ -237,9 +251,12 @@ async def sakhi_chat(req: ChatRequest):
         }
 
     # STATE 3: WAITING FOR LOCATION (User sent Location)
-    elif not current_location:
-        # Update both keys to be safe
-        update_user_profile(user_id, {"location": msg}) 
+    elif not current_location or current_location == "Unknown":
+        try:
+            # Update both keys to be safe
+            update_user_profile(user_id, {"location": msg}) 
+        except:
+            pass
         
         long_intro = (
             "Thank you! Your profile is all set.\n"
@@ -308,7 +325,7 @@ async def sakhi_chat(req: ChatRequest):
     try:
         save_user_message(user_id, req.message, req.language)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to save user message: {e}")
+        print(f"DATABASE OFFLINE/ERROR saving user message: {e}")
 
     # STEP 0: Decide routing using Model Gateway
     # NOTE: Router works best with English. Translate first for routing check?
@@ -333,15 +350,28 @@ async def sakhi_chat(req: ChatRequest):
     intent_task = asyncio.create_task(slm_client.generate_intent_label(req.message, language=req.language))
 
     # Wait for all to complete
+    # 3. Parallel Execution with Fail-safes
     try:
-        english_intent_query, classification, intent_label = await asyncio.gather(
+        results = await asyncio.gather(
             translation_task, 
             classification_task, 
-            intent_task
+            intent_task,
+            return_exceptions=True
         )
+        
+        # Unpack with defaults if any fail
+        english_intent_query = results[0] if not isinstance(results[0], Exception) else req.message
+        classification = results[1] if not isinstance(results[1], Exception) else {"language": "en", "signal": "MEDICAL"}
+        intent_label = results[2] if not isinstance(results[2], Exception) else "Patient inquiry"
+        
+        if any(isinstance(r, Exception) for r in results):
+            print(f"⚠️ WARNING: Some background tasks failed. Using fallbacks. Errors: {[r for r in results if isinstance(r, Exception)]}")
+            
     except Exception as e:
-         # If classification fails, we might still have translation, but better to fail safe
-         raise HTTPException(status_code=500, detail=f"Failed during initial processing: {e}")
+         print(f"CRITICAL ERROR in gather: {e}")
+         english_intent_query = req.message
+         classification = {"language": "en", "signal": "MEDICAL"}
+         intent_label = "Patient inquiry"
     
     # Pass English query to router for better accuracy on non-English inputs
     route = await model_gateway.decide_route(english_intent_query)
@@ -372,15 +402,19 @@ async def sakhi_chat(req: ChatRequest):
     print(f"DEBUG: Final user_name passed to LLM: '{user_name}'")
 
     # Conversation history for both modes
-    history = get_last_messages(user_id, limit=5)
+    try:
+        history = get_last_messages(user_id, limit=5)
+    except Exception as e:
+        print(f"DATABASE OFFLINE/ERROR history: {e}")
+        history = []
 
     # ===== ROUTE 1: SLM_DIRECT (Small talk, no RAG) =====
     if route == Route.SLM_DIRECT and not slm_client.is_mock():
         try:
             final_ans = await slm_client.generate_chat(
-                message=req.message,
+                req.message, 
                 language=target_lang,
-                user_name=user_name,
+                user_name=current_name
             )
 
             # HARD ENFORCEMENT: Tinglish check for SLM
@@ -394,7 +428,7 @@ async def sakhi_chat(req: ChatRequest):
         try:
             save_sakhi_message(user_id, final_ans, target_lang)
         except Exception as e:
-            raise HTTPException(status_code=500, detail=f"Failed to save Sakhi message: {e}")
+            print(f"DATABASE OFFLINE/ERROR saving sakhi message: {e}")
         
         # Light cleanup of output
         final_ans = guardrails.clean_output(final_ans)
@@ -410,9 +444,6 @@ async def sakhi_chat(req: ChatRequest):
         asyncio.create_task(award_points(user_id, RewardType.CONVERSATIONAL))
 
         return {
-            "reply": final_ans,
-            "mode": "general",
-            "language": target_lang,
             "reply": final_ans,
             "mode": "general",
             "language": target_lang,
@@ -445,23 +476,24 @@ async def sakhi_chat(req: ChatRequest):
                 context=context_text,
                 message=req.message, # Keep original message for personality/tone matching
                 language=effective_lang,
-                user_name=user_name,
+                user_name=current_name,
             )
 
             # FORCE REWRITE
             if target_lang == "Tinglish":
                  print(f"ℹ️  Tinglish requested. Converting English SLM response to Tinglish...")
-                 final_ans = await force_rewrite_to_tinglish(final_ans, user_name=user_name)
+                 # Correcting variable name to current_name for consistency
+                 final_ans = await force_rewrite_to_tinglish(final_ans, user_name=current_name)
             elif target_lang == "Telugu":
                  print(f"ℹ️  Telugu requested. Converting English SLM response to Telugu...")
-                 final_ans = await force_rewrite_to_telugu(final_ans, user_name=user_name)
+                 final_ans = await force_rewrite_to_telugu(final_ans, user_name=current_name)
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"Failed to generate SLM RAG response: {e}")
         
         try:
             save_sakhi_message(user_id, final_ans, target_lang)
         except Exception as e:
-            raise HTTPException(status_code=500, detail=f"Failed to save Sakhi message: {e}")
+            print(f"DATABASE OFFLINE/ERROR saving sakhi message: {e}")
         
         # Extract metadata from KB results
         infographic_url = None
@@ -526,7 +558,7 @@ async def sakhi_chat(req: ChatRequest):
             prompt=req.message,
             target_lang=target_lang,
             history=history,
-            user_name=user_name,
+            user_name=current_name,
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to generate medical response: {e}")
@@ -534,7 +566,7 @@ async def sakhi_chat(req: ChatRequest):
     try:
         save_sakhi_message(user_id, final_ans, target_lang)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to save Sakhi message: {e}")
+        print(f"DATABASE OFFLINE/ERROR saving Sakhi message: {e}")
 
     # Extract infographic_url and youtube_link if available in kb_results
     infographic_url = None

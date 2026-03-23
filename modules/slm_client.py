@@ -188,6 +188,7 @@ class SLMClient:
         self.api_key = api_key or os.getenv("SLM_API_KEY")
         self.model_name = model_name or os.getenv("SLM_MODEL_NAME", "default-slm")
         
+        print(f"DEBUG: SLM Model being used: {self.model_name}")
         if self.endpoint_url:
             logger.info(f"SLMClient initialized with endpoint: {self.endpoint_url}")
         else:
@@ -271,14 +272,19 @@ class SLMClient:
                     """
 
                     payload = {
-                        "question": final_question,  # SLM expects "question" not "message"
-                        "chat_history": "",   # Empty for direct chat
+                        "model": self.model_name,
+                        "messages": [
+                            {"role": "user", "content": final_question}
+                        ],
+                        "max_tokens": 1024,
+                        "temperature": 0.7
                     }
                     
                     # Prepare headers
-                    headers = {"Content-Type": "application/json"}
-                    if self.api_key and self.api_key != "your-api-key-if-needed":
-                        headers["Authorization"] = f"Bearer {self.api_key}"
+                    headers = {
+                        "Content-Type": "application/json",
+                        "Authorization": f"Bearer {self.api_key}"
+                    }
                     
                     logger.info(f"Sending request to SLM endpoint: {self.endpoint_url}")
                     
@@ -291,9 +297,9 @@ class SLMClient:
                     response.raise_for_status()
                     result = response.json()
                     
-                    # Extract response text (SLM returns {"reply": "..."})
-                    if isinstance(result, dict):
-                        response_text = result.get("reply") or result.get("response") or result.get("text") or result.get("message") or str(result)
+                    # Extract response text using standard OpenAI completions format
+                    if "choices" in result and len(result["choices"]) > 0:
+                        response_text = result["choices"][0].get("message", {}).get("content", "")
                     else:
                         response_text = str(result)
                     
@@ -366,14 +372,19 @@ class SLMClient:
                     """
                     
                     payload = {
-                        "question": final_question,
-                        "chat_history": "",
+                        "model": self.model_name,
+                        "messages": [
+                            {"role": "user", "content": final_question}
+                        ],
+                        "max_tokens": 1024,
+                        "temperature": 0.7
                     }
                     
                     # Prepare headers
-                    headers = {"Content-Type": "application/json"}
-                    if self.api_key and self.api_key != "your-api-key-if-needed":
-                        headers["Authorization"] = f"Bearer {self.api_key}"
+                    headers = {
+                        "Content-Type": "application/json",
+                        "Authorization": f"Bearer {self.api_key}"
+                    }
                     
                     logger.info(f"Sending RAG request to SLM endpoint: {self.endpoint_url}")
                     
@@ -387,8 +398,8 @@ class SLMClient:
                     result = response.json()
                     
                     # Extract response text (SLM returns {"reply": "..."})
-                    if isinstance(result, dict):
-                        response_text = result.get("reply") or result.get("response") or result.get("text") or result.get("message") or str(result)
+                    if "choices" in result and len(result["choices"]) > 0:
+                        response_text = result["choices"][0].get("message", {}).get("content", "")
                     else:
                         response_text = str(result)
                     
@@ -461,13 +472,18 @@ class SLMClient:
                     """
                     
                     payload = {
-                        "question": final_question,
-                        "chat_history": "",
+                        "model": self.model_name,
+                        "messages": [
+                            {"role": "user", "content": final_question}
+                        ],
+                        "max_tokens": 128,
+                        "temperature": 0.5
                     }
                     
-                    headers = {"Content-Type": "application/json"}
-                    if self.api_key and self.api_key != "your-api-key-if-needed":
-                        headers["Authorization"] = f"Bearer {self.api_key}"
+                    headers = {
+                        "Content-Type": "application/json",
+                        "Authorization": f"Bearer {self.api_key}"
+                    }
                         
                     response = await client.post(
                         self.endpoint_url,
@@ -478,8 +494,8 @@ class SLMClient:
                     response.raise_for_status()
                     result = response.json()
                     
-                    if isinstance(result, dict):
-                        intent_text = result.get("reply") or result.get("response") or result.get("text") or str(result)
+                    if "choices" in result and len(result["choices"]) > 0:
+                        intent_text = result["choices"][0].get("message", {}).get("content", "")
                     else:
                         intent_text = str(result)
                         
